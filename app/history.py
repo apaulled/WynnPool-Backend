@@ -90,10 +90,13 @@ def read_history(csv_path: Path) -> List[Dict[str, Any]]:
     return rows
 
 
-def write_snapshot(csv_path: Path, snapshot_date: date, new_rows: List[Dict[str, Any]]) -> None:
+def write_snapshot(csv_path: Path, snapshot_date: date, new_rows: List[Dict[str, Any]]) -> bool:
     csv_path.parent.mkdir(parents=True, exist_ok=True)
-    retained_rows = [row for row in read_history(csv_path) if row["date"] != snapshot_date.isoformat()]
-    all_rows = retained_rows + new_rows
+    existing_rows = read_history(csv_path)
+    if any(row["date"] == snapshot_date.isoformat() for row in existing_rows):
+        return False
+
+    all_rows = existing_rows + new_rows
     all_rows.sort(
         key=lambda row: (
             row["date"],
@@ -125,6 +128,7 @@ def write_snapshot(csv_path: Path, snapshot_date: date, new_rows: List[Dict[str,
     finally:
         if temp_path is not None and temp_path.exists():
             temp_path.unlink()
+    return True
 
 
 def aggregate_rows(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -164,7 +168,13 @@ def build_graph(
     pool_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     aggregates = aggregate_rows(rows)
-    weeks = aggregates["weeks"]
+    weeks = sorted(
+        {
+            row["date"]
+            for row in rows
+            if pool_type is None or row["type"] == pool_type
+        }
+    )
     pools = sorted(
         (pool for pool in aggregates["pools"] if pool_type is None or pool[0] == pool_type),
         key=lambda pool: (pool[0], pool[1].casefold()),
@@ -248,7 +258,16 @@ def build_odds(
     pool_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     aggregates = aggregate_rows(rows)
-    week_count = len(aggregates["weeks"])
+    weeks_by_type: Dict[str, set] = defaultdict(set)
+    for row in rows:
+        weeks_by_type[row["type"]].add(row["date"])
+    week_count = len(
+        {
+            row["date"]
+            for row in rows
+            if pool_type is None or row["type"] == pool_type
+        }
+    )
     pools = []
 
     for pool_type_value, internal_name in sorted(
@@ -260,6 +279,7 @@ def build_odds(
             continue
 
         pool_key = (pool_type_value, internal_name)
+        pool_week_count = len(weeks_by_type[pool_type_value])
         pool_rewards = []
         for reward in sorted(
             aggregates["rewards_by_pool"][pool_key],
@@ -273,10 +293,16 @@ def build_odds(
                     "type": reward[1],
                     "tier": reward[2] or None,
                     "weeks_present": present_weeks,
-                    "appearance_probability": present_weeks / week_count if week_count else 0,
-                    "appearance_percent": present_weeks * 100 / week_count if week_count else 0,
+                    "appearance_probability": (
+                        present_weeks / pool_week_count if pool_week_count else 0
+                    ),
+                    "appearance_percent": (
+                        present_weeks * 100 / pool_week_count if pool_week_count else 0
+                    ),
                     "total_amount": total_amount,
-                    "amount_share_per_week": total_amount / week_count if week_count else 0,
+                    "amount_share_per_week": (
+                        total_amount / pool_week_count if pool_week_count else 0
+                    ),
                 }
             )
 
@@ -284,6 +310,7 @@ def build_odds(
             {
                 "type": pool_type_value,
                 "internalName": internal_name,
+                "recorded_weeks": pool_week_count,
                 "rewards": pool_rewards,
             }
         )

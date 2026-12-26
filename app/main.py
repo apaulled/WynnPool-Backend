@@ -28,7 +28,7 @@ async def lifespan(app: FastAPI):
         scheduler = AsyncIOScheduler(timezone=timezone)
         scheduler.add_job(
             service.sync,
-            CronTrigger(day_of_week="sat", hour=0, minute=0, timezone=timezone),
+            CronTrigger(day_of_week="fri", hour=14, minute=30, timezone=timezone),
             id="weekly-pool-sync",
             replace_existing=True,
             coalesce=True,

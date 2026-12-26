@@ -35,7 +35,7 @@ class HistoryTests(unittest.TestCase):
             ],
         )
 
-    def test_write_snapshot_replaces_same_date_and_keeps_other_dates(self):
+    def test_write_snapshot_does_not_replace_same_date_and_keeps_other_dates(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "history.csv"
             first = flatten_api_response(
@@ -57,12 +57,12 @@ class HistoryTests(unittest.TestCase):
                 date(2026, 1, 3),
             )
 
-            write_snapshot(path, date(2026, 1, 3), first)
-            write_snapshot(path, date(2026, 1, 10), next_week)
-            write_snapshot(path, date(2026, 1, 3), replacement)
+            self.assertTrue(write_snapshot(path, date(2026, 1, 3), first))
+            self.assertTrue(write_snapshot(path, date(2026, 1, 10), next_week))
+            self.assertFalse(write_snapshot(path, date(2026, 1, 3), replacement))
 
             rows = read_history(path)
-            self.assertEqual([row["reward.name"] for row in rows], ["Updated", "Next"])
+            self.assertEqual([row["reward.name"] for row in rows], ["Old", "Next"])
 
     def test_graph_filters_create_pool_and_reward_series_with_zero_weeks(self):
         rows = [
@@ -102,6 +102,27 @@ class HistoryTests(unittest.TestCase):
             ["Camp Reward"],
         )
 
+    def test_graph_excludes_weeks_without_selected_pool_type_data(self):
+        rows = [
+            self._row("2026-01-03", "camp-a", "Other", "ITEM", 1),
+            {
+                **self._row("2026-01-10", "raid-a", "Relic", "ITEM", 2),
+                "type": "raid",
+            },
+            {
+                **self._row("2026-01-17", "raid-a", "Relic", "ITEM", 3),
+                "type": "raid",
+            },
+        ]
+
+        graph = build_graph(rows, reward_name="Relic", pool_type="raid")
+
+        self.assertEqual(graph["weeks"], ["2026-01-10", "2026-01-17"])
+        self.assertEqual(
+            [point["date"] for point in graph["series"][0]["points"]],
+            ["2026-01-10", "2026-01-17"],
+        )
+
     def test_odds_use_presence_per_week_and_amount_over_all_weeks(self):
         rows = [
             self._row("2026-01-03", "camp-a", "Relic", "ITEM", 2),
@@ -117,6 +138,32 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(relic["appearance_probability"], 0.5)
         self.assertEqual(relic["total_amount"], 5)
         self.assertEqual(relic["amount_share_per_week"], 2.5)
+
+    def test_odds_denominator_is_pool_type_specific_in_all_pools_view(self):
+        rows = [
+            self._row("2026-01-03", "camp-a", "Other", "ITEM", 1),
+            {
+                **self._row("2026-01-10", "raid-a", "Relic", "ITEM", 2),
+                "type": "raid",
+            },
+            {
+                **self._row("2026-01-17", "raid-a", "Other", "ITEM", 1),
+                "type": "raid",
+            },
+        ]
+
+        odds = build_odds(rows)
+        camp_pool = next(pool for pool in odds["pools"] if pool["type"] == "camp")
+        raid_pool = next(pool for pool in odds["pools"] if pool["type"] == "raid")
+        relic = next(
+            reward for reward in raid_pool["rewards"] if reward["name"] == "Relic"
+        )
+
+        self.assertEqual(odds["recorded_weeks"], 3)
+        self.assertEqual(camp_pool["recorded_weeks"], 1)
+        self.assertEqual(raid_pool["recorded_weeks"], 2)
+        self.assertEqual(relic["appearance_probability"], 0.5)
+        self.assertEqual(relic["amount_share_per_week"], 1)
 
     @staticmethod
     def _row(snapshot_date, pool_name, reward_name, reward_type, amount):

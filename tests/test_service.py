@@ -13,18 +13,30 @@ from app.service import WynnPoolService
 
 
 class ServiceTests(unittest.TestCase):
-    def test_most_recent_saturday_includes_today_when_saturday(self):
+    def test_most_recent_friday_observes_230_pm_cutoff(self):
         self.assertEqual(
-            WynnPoolService._most_recent_saturday(date(2026, 1, 9)),
-            date(2026, 1, 3),
+            WynnPoolService._most_recent_friday(
+                datetime(2026, 1, 9, 14, 29, tzinfo=ZoneInfo("America/New_York"))
+            ),
+            date(2026, 1, 2),
         )
         self.assertEqual(
-            WynnPoolService._most_recent_saturday(date(2026, 1, 10)),
-            date(2026, 1, 10),
+            WynnPoolService._most_recent_friday(
+                datetime(2026, 1, 9, 14, 30, tzinfo=ZoneInfo("America/New_York"))
+            ),
+            date(2026, 1, 9),
         )
         self.assertEqual(
-            WynnPoolService._most_recent_saturday(date(2026, 1, 11)),
-            date(2026, 1, 10),
+            WynnPoolService._most_recent_friday(
+                datetime(2026, 1, 10, 12, 0, tzinfo=ZoneInfo("America/New_York"))
+            ),
+            date(2026, 1, 9),
+        )
+        self.assertEqual(
+            WynnPoolService._most_recent_friday(
+                datetime(2026, 1, 8, 12, 0, tzinfo=ZoneInfo("America/New_York"))
+            ),
+            date(2026, 1, 2),
         )
 
     def test_sync_fetches_and_persists_api_snapshot(self):
@@ -47,20 +59,20 @@ class ServiceTests(unittest.TestCase):
             path = Path(directory) / "history.csv"
             with patch("app.service.datetime") as mocked_datetime:
                 mocked_datetime.now.return_value = datetime(
-                    2026, 1, 3, 0, 0, tzinfo=ZoneInfo("America/New_York")
+                    2026, 1, 9, 14, 30, tzinfo=ZoneInfo("America/New_York")
                 )
                 result = asyncio.run(run_sync(path))
             saved_rows = read_history(path)
 
-        self.assertEqual(result["snapshot_date"], "2026-01-03")
+        self.assertEqual(result["snapshot_date"], "2026-01-09")
         self.assertTrue(result["updated"])
         self.assertEqual(result["pool_count"], 1)
         self.assertEqual(result["reward_count"], 1)
         self.assertEqual(saved_rows[0]["type"], "raid")
         self.assertEqual(saved_rows[0]["reward.name"], "Tome")
-        self.assertEqual(saved_rows[0]["date"], "2026-01-03")
+        self.assertEqual(saved_rows[0]["date"], "2026-01-09")
 
-    def test_sync_skips_api_request_when_recent_saturday_exists(self):
+    def test_sync_skips_api_request_when_recent_friday_exists(self):
         requests = []
 
         def respond(request):
@@ -89,28 +101,32 @@ class ServiceTests(unittest.TestCase):
                         "rewards": [{"name": "Old", "type": "ITEM", "amount": 1}],
                     }
                 ],
-                date(2026, 1, 3),
+                date(2026, 1, 9),
             )
-            write_snapshot(path, date(2026, 1, 3), existing_rows)
+            write_snapshot(path, date(2026, 1, 9), existing_rows)
 
             with patch("app.service.datetime") as mocked_datetime:
                 mocked_datetime.now.return_value = datetime(
-                    2026, 1, 9, 12, 0, tzinfo=ZoneInfo("America/New_York")
+                    2026, 1, 9, 14, 30, tzinfo=ZoneInfo("America/New_York")
                 )
                 result = asyncio.run(run_sync(path))
 
             saved_rows = read_history(path)
 
-        self.assertEqual(result["snapshot_date"], "2026-01-03")
+        self.assertEqual(result["snapshot_date"], "2026-01-09")
         self.assertFalse(result["updated"])
         self.assertEqual(result["reason"], "snapshot_already_exists")
         self.assertEqual(requests, [])
         self.assertEqual([row["reward.name"] for row in saved_rows], ["Old"])
 
-    def test_sync_uses_most_recent_saturday_not_another_date_this_week(self):
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json=self._payload(), request=request)
-        )
+    def test_sync_does_nothing_before_friday_cutoff(self):
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json=self._payload(), request=request)
+
+        transport = httpx.MockTransport(respond)
 
         async def run_sync(path: Path):
             async with httpx.AsyncClient(transport=transport) as client:
@@ -124,20 +140,17 @@ class ServiceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "history.csv"
-            legacy_rows = flatten_api_response(self._payload(), date(2026, 1, 5))
-            write_snapshot(path, date(2026, 1, 5), legacy_rows)
-
             with patch("app.service.datetime") as mocked_datetime:
                 mocked_datetime.now.return_value = datetime(
-                    2026, 1, 9, 12, 0, tzinfo=ZoneInfo("America/New_York")
+                    2026, 1, 9, 14, 29, tzinfo=ZoneInfo("America/New_York")
                 )
                 result = asyncio.run(run_sync(path))
 
-            saved_rows = read_history(path)
-
-        self.assertEqual(result["snapshot_date"], "2026-01-03")
-        self.assertTrue(result["updated"])
-        self.assertEqual({row["date"] for row in saved_rows}, {"2026-01-03", "2026-01-05"})
+        self.assertEqual(result["snapshot_date"], "2026-01-09")
+        self.assertFalse(result["updated"])
+        self.assertEqual(result["reason"], "before_snapshot_cutoff")
+        self.assertEqual(requests, [])
+        self.assertEqual(read_history(path), [])
 
     @staticmethod
     def _payload():
